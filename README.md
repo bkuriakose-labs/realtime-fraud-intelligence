@@ -58,7 +58,7 @@ Every other performance claim waits for a benchmark in [docs/performance-testing
 Requires Python 3.12. Docker is needed only for the Kafka path.
 
 ```bash
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+python -m venv .venv && source .venv/bin/activate   # PowerShell: .\.venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt
 pytest -q
 
