@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "payments.transactions.v1",
+  "title": "Payment transaction, v1",
+  "description": "One payment authorisation as seen at payment time. Carries no fraud label.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "transaction_id", "event_time", "customer_id", "card_id",
+    "merchant_id", "merchant_category", "merchant_country", "amount_minor", "currency",
+    "channel", "device_id", "ip_country"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "transaction_id": { "type": "string", "format": "uuid", "description": "Unique per payment; duplicates on the stream share it." },
+    "event_time": { "type": "string", "format": "date-time", "description": "When the payment happened (UTC). Records may arrive late." },
+    "customer_id": { "type": "string", "pattern": "^cus_[0-9a-f]{12}$" },
+    "card_id": { "type": "string", "pattern": "^card_[0-9a-f]{12}$", "description": "Kafka message key." },
+    "merchant_id": { "type": "string", "pattern": "^mer_[0-9a-f]{12}$" },
+    "merchant_category": {
+      "enum": ["grocery", "fuel", "restaurants", "fashion", "electronics", "travel", "digital_goods", "gift_cards"]
+    },
+    "merchant_country": { "type": "string", "pattern": "^[A-Z]{2}$" },
+    "amount_minor": { "type": "integer", "minimum": 1, "description": "Amount in minor units (cents). Never a float." },
+    "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+    "channel": { "enum": ["card_present", "ecommerce", "wallet"] },
+    "device_id": { "type": ["string", "null"], "pattern": "^dev_[0-9a-f]{12}$", "description": "Null for card-present payments." },
+    "ip_country": { "type": ["string", "null"], "pattern": "^[A-Z]{2}$", "description": "Null for card-present payments." }
+  }
+}

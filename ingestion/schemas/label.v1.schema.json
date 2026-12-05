@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "payments.labels.v1",
+  "title": "Fraud label, v1",
+  "description": "Confirmed fraud for one transaction (chargeback or fraud report). A transaction with no label is legitimate. Consumers must not use a label before label_available_at.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "transaction_id", "fraud_pattern", "label_available_at"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "transaction_id": { "type": "string", "format": "uuid" },
+    "fraud_pattern": { "enum": ["card_testing", "account_takeover", "mule_ring"] },
+    "label_available_at": { "type": "string", "format": "date-time" }
+  }
+}
