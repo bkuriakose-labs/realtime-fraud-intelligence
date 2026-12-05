@@ -73,7 +73,7 @@ docker compose up -d
 pip install -r requirements-kafka.txt
 FRAUD_STACK=1 pytest -m integration                    # Windows: $env:FRAUD_STACK=1; pytest -m integration
 python -m ingestion.generator --sink kafka --realtime --count 0
-docker compose --profile tools up -d   # Kafka UI on http://localhost:8080
+docker compose --profile tools up -d   # Kafka UI on http://localhost:8088
 ```
 
 A small ready-made sample lives in [sample-data/demo](sample-data/demo/).

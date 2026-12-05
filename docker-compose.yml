@@ -1,6 +1,6 @@
 # Local stack for realtime-fraud-intelligence. Everything runs on a laptop; no cloud account needed.
 #   docker compose up -d          core services
-#   docker compose --profile tools up -d   adds Kafka UI on http://localhost:8080
+#   docker compose --profile tools up -d   adds Kafka UI on http://localhost:8088
 name: fraud-intel
 
 x-s3-env: &s3-env
@@ -112,7 +112,7 @@ services:
     image: provectuslabs/kafka-ui:v0.7.2
     depends_on:
       kafka: { condition: service_healthy }
-    ports: ["8080:8080"]
+    ports: ["8088:8080"]
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
