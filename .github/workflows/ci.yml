@@ -23,9 +23,23 @@ jobs:
       - name: Unit and data-contract tests
         run: pytest -q
 
-  compose:
+  integration:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Validate docker-compose.yml
-        run: docker compose config --quiet
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt -r requirements-kafka.txt
+      - name: Start stack
+        run: docker compose up -d --wait
+      - name: Integration tests (Kafka, Iceberg catalog, S3)
+        env:
+          FRAUD_STACK: "1"
+        run: pytest -q -m integration
+      - name: Stack logs on failure
+        if: failure()
+        run: docker compose logs --tail 100
+      - name: Stop stack
+        if: always()
+        run: docker compose down -v

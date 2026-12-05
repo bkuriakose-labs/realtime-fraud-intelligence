@@ -9,7 +9,7 @@ Reviewers and hiring teams should be able to run the whole platform with one com
 
 ## Decision
 
-- Everything runs locally under `docker compose`: Kafka in KRaft mode, PostgreSQL, Redis, MinIO standing in for S3, and an Iceberg REST catalog.
+- Everything runs locally under `docker compose`: Kafka in KRaft mode, PostgreSQL, Redis, an S3-compatible object store standing in for S3 (see ADR 0003), and an Iceberg REST catalog.
 - Code uses open interfaces only (the Kafka protocol, the S3 API, the Iceberg REST catalog), so the same code runs on AWS: MSK or Kinesis, S3, and Glue or a REST catalog.
 - AWS infrastructure lives in `infrastructure/terraform/`. It is applied for benchmarks and demo recordings, then destroyed.
 

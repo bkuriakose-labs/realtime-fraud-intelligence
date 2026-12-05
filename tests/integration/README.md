@@ -1,3 +1,8 @@
 ﻿# tests/integration
 
-Integration tests against the docker compose stack (week 2).
+These tests run against the docker compose stack. They are skipped unless `FRAUD_STACK=1` is set, and CI runs them on every push.
+
+```bash
+docker compose up -d --wait
+FRAUD_STACK=1 pytest -m integration
+```

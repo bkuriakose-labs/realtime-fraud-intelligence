@@ -4,8 +4,8 @@
 name: fraud-intel
 
 x-s3-env: &s3-env
-  AWS_ACCESS_KEY_ID: minio
-  AWS_SECRET_ACCESS_KEY: minio-local-only
+  AWS_ACCESS_KEY_ID: s3-local
+  AWS_SECRET_ACCESS_KEY: s3-local-only
   AWS_REGION: eu-west-1
 
 services:
@@ -66,45 +66,50 @@ services:
       interval: 5s
       retries: 20
 
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
-    ports: ["9000:9000", "9001:9001"]
+  # S3-compatible object store (stands in for AWS S3). See ADR 0003.
+  s3:
+    image: rustfs/rustfs:1.0.7
+    ports: ["9000:9000", "9001:9001"]   # S3 API, web console
     environment:
-      MINIO_ROOT_USER: minio
-      MINIO_ROOT_PASSWORD: minio-local-only
-    volumes: ["minio-data:/data"]
+      RUSTFS_ACCESS_KEY: s3-local
+      RUSTFS_SECRET_KEY: s3-local-only
+    volumes: ["s3-data:/data"]
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD-SHELL", "nc -z localhost 9000"]
       interval: 5s
-      retries: 20
+      retries: 30
 
-  minio-init:
-    image: minio/mc:latest
+  s3-init:
+    image: amazon/aws-cli:2.43.3
     depends_on:
-      minio: { condition: service_healthy }
+      s3: { condition: service_healthy }
+    environment: *s3-env
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        mc alias set local http://minio:9000 minio minio-local-only &&
-        mc mb --ignore-existing local/warehouse
+        for i in $$(seq 1 30); do
+          aws --endpoint-url http://s3:9000 s3api head-bucket --bucket warehouse 2>/dev/null && exit 0
+          aws --endpoint-url http://s3:9000 s3api create-bucket --bucket warehouse && exit 0
+          sleep 2
+        done
+        exit 1
     restart: "no"
 
   iceberg-rest:
     image: tabulario/iceberg-rest:1.6.0
     depends_on:
-      minio-init: { condition: service_completed_successfully }
+      s3-init: { condition: service_completed_successfully }
     ports: ["8181:8181"]
     environment:
       <<: *s3-env
       CATALOG_WAREHOUSE: s3://warehouse/
       CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
-      CATALOG_S3_ENDPOINT: http://minio:9000
+      CATALOG_S3_ENDPOINT: http://s3:9000
       CATALOG_S3_PATH__STYLE__ACCESS: "true"
 
   kafka-ui:
     profiles: ["tools"]
-    image: provectuslabs/kafka-ui:latest
+    image: provectuslabs/kafka-ui:v0.7.2
     depends_on:
       kafka: { condition: service_healthy }
     ports: ["8080:8080"]
@@ -114,4 +119,4 @@ services:
 
 volumes:
   postgres-data:
-  minio-data:
+  s3-data:
