@@ -1,0 +1,103 @@
+# Real-Time Financial Risk & Fraud Intelligence
+
+A streaming fraud-detection platform for card payments: it scores each transaction as it happens, flags connected suspicious accounts, and gives investigators the evidence behind every alert.
+
+Payment platforms must stop fraud **without slowing legitimate customers**. That makes this a data-engineering problem as much as an ML one. Features must be fresh within seconds, late and duplicate events must not distort them, labels arrive weeks after the payment, and every decision must be explainable to an investigator and a regulator.
+
+> **Status: week 1 of 8.** The synthetic payment stream, its data contracts and the local infrastructure are in place. Streaming features, scoring, the account graph and the investigation UI follow; see [Roadmap](#roadmap). This README only claims what the repo demonstrates today.
+
+## Architecture (target)
+
+```mermaid
+flowchart LR
+    G[Payment generator] -->|payments.transactions.v1| K[(Kafka)]
+    G -->|payments.labels.v1<br/>delayed ground truth| K
+    K --> S[Stream processor<br/>Flink / Spark Structured Streaming]
+    S -->|online features| R[(Redis)]
+    S -->|raw + features| I[(Iceberg on S3/MinIO)]
+    R --> API[Scoring API<br/>FastAPI + XGBoost]
+    API -->|decisions| P[(PostgreSQL)]
+    I --> T[Training + evaluation<br/>MLflow]
+    T -->|model| API
+    P --> UI[Investigation dashboard<br/>React]
+    I --> UI
+```
+
+Details: [docs/architecture.md](docs/architecture.md) · decisions: [docs/architecture-decisions/](docs/architecture-decisions/)
+
+## What works today
+
+**A realistic, deterministic payment stream** ([ingestion/generator](ingestion/generator/)). It deliberately contains the things that break naive pipelines:
+
+| Property | How it is modelled | Why it matters downstream |
+| --- | --- | --- |
+| Late arrivals | ~2% of records reach the stream 30 s to 10 min after `event_time` | Windowed features need watermarks, not arrival time |
+| Duplicates | ~0.2% of records are emitted twice with the same `transaction_id` | Deduplication; effectively-once feature updates |
+| Delayed labels | Fraud labels go to a separate topic, available 1 to 30 days after the payment | Training must respect `label_available_at`, or it leaks the future |
+| Hard negatives | ~3% of legitimate payments happen abroad | "Foreign country" alone must not mean fraud |
+| Card testing | Bursts of 5 to 15 tiny online payments, often followed by a large cash-out | Needs per-card velocity features |
+| Account takeover | New device, foreign IP, unusually large purchases | Needs device history and per-customer spend baselines |
+| Mule rings | 3 to 6 accounts share one device and buy gift cards at one merchant within 10 minutes | Needs graph features across accounts |
+
+**Data contracts** ([ingestion/schemas](ingestion/schemas/)) are JSON Schemas for both topics. Money is an integer in minor units, never a float, and CI validates the generator against both contracts.
+
+**Local infrastructure** ([docker-compose.yml](docker-compose.yml)) runs Kafka (KRaft, no ZooKeeper), PostgreSQL, Redis, MinIO and an Iceberg REST catalog. No cloud account is needed.
+
+**CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs lint, unit and contract tests, and validates the compose file.
+
+### Measured so far
+
+| Measurement | Result | Setup |
+| --- | --- | --- |
+| Generator throughput, single process, no I/O | ~19,500 records/s | Intel Core (8 logical CPUs), Windows 11, Python 3.12, 200,000 records |
+
+Every other performance claim waits for a benchmark in [docs/performance-testing.md](docs/performance-testing.md).
+
+## Quickstart
+
+Requires Python 3.12. Docker is needed only for the Kafka path.
+
+```bash
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt
+pytest -q
+
+# 1,000 transactions to the terminal
+python -m ingestion.generator --count 1000
+
+# files: sample-data/generated/transactions.jsonl + labels.jsonl
+python -m ingestion.generator --count 50000 --sink jsonl
+
+# live stream into Kafka at wall-clock pace
+docker compose up -d
+pip install -r requirements-kafka.txt
+python -m ingestion.generator --sink kafka --realtime --count 0
+docker compose --profile tools up -d   # Kafka UI on http://localhost:8080
+```
+
+A small ready-made sample lives in [sample-data/demo](sample-data/demo/).
+
+## Roadmap
+
+**v1: end to end (weeks 1–5)**
+- [x] Synthetic payment stream with late, duplicate and labelled fraud events
+- [x] Data contracts and contract tests
+- [x] Local stack: Kafka, PostgreSQL, Redis, MinIO, Iceberg
+- [x] CI
+- [ ] Stream processor: dedup, watermarks, per-card and per-device velocity features into Redis
+- [ ] Raw and feature tables in Iceberg
+- [ ] Point-in-time-correct training set and XGBoost baseline tracked in MLflow
+- [ ] Scoring API with per-decision reason codes
+- [ ] Investigation dashboard: alerts, the evidence behind each one, linked accounts
+- [ ] Architecture diagram, demo video
+
+**v2: what production would demand (weeks 6–8)**
+- [ ] Effectively-once feature updates, proven with a replay test
+- [ ] Event replay from Iceberg to rebuild features
+- [ ] Feature-freshness and model-drift monitoring
+- [ ] Account graph: connected-component features for mule rings
+- [ ] Latency and throughput benchmarks; Terraform for AWS; Kubernetes on kind
+
+## Limitations
+
+The data is synthetic. Patterns are modelled on publicly described fraud types, but real distributions differ, and any model metric here measures the simulator, not real fraud.
