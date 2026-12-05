@@ -44,19 +44,38 @@ def rest(method: str, path: str, body: dict | None = None) -> dict:
     return json.loads(raw) if raw else {}
 
 
-def test_generator_publishes_every_record_to_kafka(capsys):
+@pytest.fixture
+def private_topics():
+    """Fresh topics for this test only, so other producers on the stack cannot skew counts."""
+    from confluent_kafka.admin import AdminClient, NewTopic
+
+    admin = AdminClient({"bootstrap.servers": BOOTSTRAP})
+    suffix = uuid.uuid4().hex[:8]
+    names = [f"it.transactions.{suffix}", f"it.labels.{suffix}"]
+    for future in admin.create_topics([NewTopic(n, num_partitions=3) for n in names]).values():
+        future.result(timeout=30)
+    yield names
+    for future in admin.delete_topics(names).values():
+        future.result(timeout=30)
+
+
+def test_generator_publishes_every_record_to_kafka(capsys, private_topics):
     from ingestion.generator.__main__ import main
 
-    before_txn = total_offsets("payments.transactions.v1")
-    before_lbl = total_offsets("payments.labels.v1")
-
-    main(["--sink", "kafka", "--count", "5000", "--fraud-rate", "0.02", "--bootstrap", BOOTSTRAP])
+    txn_topic, label_topic = private_topics
+    main(
+        [
+            *("--sink", "kafka", "--bootstrap", BOOTSTRAP),
+            *("--topic", txn_topic, "--labels-topic", label_topic),
+            *("--count", "5000", "--fraud-rate", "0.02"),
+        ]
+    )
 
     summary = capsys.readouterr().err  # "emitted N transactions, M fraud labels"
     labels = int(summary.split(",")[1].split()[0])
-    assert total_offsets("payments.transactions.v1") - before_txn == 5000
-    assert total_offsets("payments.labels.v1") - before_lbl == labels
     assert labels > 0
+    assert total_offsets(txn_topic) == 5000
+    assert total_offsets(label_topic) == labels
 
 
 def test_iceberg_catalog_writes_table_metadata_to_s3():
