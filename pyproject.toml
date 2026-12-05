@@ -1,6 +1,7 @@
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = ["integration: needs the docker compose stack (FRAUD_STACK=1)"]
 
 [tool.ruff]
 line-length = 100

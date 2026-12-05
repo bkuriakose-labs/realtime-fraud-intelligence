@@ -14,7 +14,7 @@ flowchart LR
     G -->|payments.labels.v1<br/>delayed ground truth| K
     K --> S[Stream processor<br/>Flink / Spark Structured Streaming]
     S -->|online features| R[(Redis)]
-    S -->|raw + features| I[(Iceberg on S3/MinIO)]
+    S -->|raw + features| I[(Iceberg on S3)]
     R --> API[Scoring API<br/>FastAPI + XGBoost]
     API -->|decisions| P[(PostgreSQL)]
     I --> T[Training + evaluation<br/>MLflow]
@@ -41,9 +41,9 @@ Details: [docs/architecture.md](docs/architecture.md) · decisions: [docs/archit
 
 **Data contracts** ([ingestion/schemas](ingestion/schemas/)) are JSON Schemas for both topics. Money is an integer in minor units, never a float, and CI validates the generator against both contracts.
 
-**Local infrastructure** ([docker-compose.yml](docker-compose.yml)) runs Kafka (KRaft, no ZooKeeper), PostgreSQL, Redis, MinIO and an Iceberg REST catalog. No cloud account is needed.
+**Local infrastructure** ([docker-compose.yml](docker-compose.yml)) runs Kafka (KRaft, no ZooKeeper), PostgreSQL, Redis, an S3-compatible object store ([RustFS](https://github.com/rustfs/rustfs); see [ADR 0003](docs/architecture-decisions/0003-rustfs-as-local-s3.md)) and an Iceberg REST catalog. No cloud account is needed.
 
-**CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs lint, unit and contract tests, and validates the compose file.
+**CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs lint plus unit and contract tests. It then starts the full stack and runs integration tests: every generated record must land in Kafka, and an Iceberg table must be created with its metadata written to S3.
 
 ### Measured so far
 
@@ -71,6 +71,7 @@ python -m ingestion.generator --count 50000 --sink jsonl
 # live stream into Kafka at wall-clock pace
 docker compose up -d
 pip install -r requirements-kafka.txt
+FRAUD_STACK=1 pytest -m integration                    # Windows: $env:FRAUD_STACK=1; pytest -m integration
 python -m ingestion.generator --sink kafka --realtime --count 0
 docker compose --profile tools up -d   # Kafka UI on http://localhost:8080
 ```
@@ -82,8 +83,8 @@ A small ready-made sample lives in [sample-data/demo](sample-data/demo/).
 **v1: end to end (weeks 1–5)**
 - [x] Synthetic payment stream with late, duplicate and labelled fraud events
 - [x] Data contracts and contract tests
-- [x] Local stack: Kafka, PostgreSQL, Redis, MinIO, Iceberg
-- [x] CI
+- [x] Local stack: Kafka, PostgreSQL, Redis, S3 (RustFS), Iceberg
+- [x] CI with integration tests against the running stack
 - [ ] Stream processor: dedup, watermarks, per-card and per-device velocity features into Redis
 - [ ] Raw and feature tables in Iceberg
 - [ ] Point-in-time-correct training set and XGBoost baseline tracked in MLflow
