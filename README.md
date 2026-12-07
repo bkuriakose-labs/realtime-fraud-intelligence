@@ -4,7 +4,7 @@ A streaming fraud-detection platform for card payments: it scores each transacti
 
 Payment platforms must stop fraud **without slowing legitimate customers**. That makes this a data-engineering problem as much as an ML one. Features must be fresh within seconds, late and duplicate events must not distort them, labels arrive weeks after the payment, and every decision must be explainable to an investigator and a regulator.
 
-> **Status: week 1 of 8.** The synthetic payment stream, its data contracts and the local infrastructure are in place. Streaming features, scoring, the account graph and the investigation UI follow; see [Roadmap](#roadmap). This README only claims what the repo demonstrates today.
+> **Status: week 2 of 8.** The synthetic payment stream, its data contracts, the local infrastructure and the stream processor are in place. Scoring, the account graph and the investigation UI follow; see [Roadmap](#roadmap). This README only claims what the repo demonstrates today.
 
 ## Architecture (target)
 
@@ -12,9 +12,9 @@ Payment platforms must stop fraud **without slowing legitimate customers**. That
 flowchart LR
     G[Payment generator] -->|payments.transactions.v1| K[(Kafka)]
     G -->|payments.labels.v1<br/>delayed ground truth| K
-    K --> S[Stream processor<br/>Flink / Spark Structured Streaming]
+    K --> S[Stream processor<br/>Spark Structured Streaming]
     S -->|online features| R[(Redis)]
-    S -->|raw + features| I[(Iceberg on S3)]
+    S -->|raw payments| I[(Iceberg on S3)]
     R --> API[Scoring API<br/>FastAPI + XGBoost]
     API -->|decisions| P[(PostgreSQL)]
     I --> T[Training + evaluation<br/>MLflow]
@@ -31,7 +31,7 @@ Details: [docs/architecture.md](docs/architecture.md) · decisions: [docs/archit
 
 | Property | How it is modelled | Why it matters downstream |
 | --- | --- | --- |
-| Late arrivals | ~2% of records reach the stream 30 s to 10 min after `event_time` | Windowed features need watermarks, not arrival time |
+| Late arrivals | ~2% of records reach the stream 30 s to 10 min after `event_time` | Windowed features must use event time, not arrival time |
 | Duplicates | ~0.2% of records are emitted twice with the same `transaction_id` | Deduplication; effectively-once feature updates |
 | Delayed labels | Fraud labels go to a separate topic, available 1 to 30 days after the payment | Training must respect `label_available_at`, or it leaks the future |
 | Hard negatives | ~3% of legitimate payments happen abroad | "Foreign country" alone must not mean fraud |
@@ -41,9 +41,11 @@ Details: [docs/architecture.md](docs/architecture.md) · decisions: [docs/archit
 
 **Data contracts** ([ingestion/schemas](ingestion/schemas/)) are JSON Schemas for both topics. Money is an integer in minor units, never a float, and CI validates the generator against both contracts.
 
+**A stream processor whose results survive duplicates, late events and replays** ([streaming](streaming/)). Spark Structured Streaming writes raw payments to Iceberg and keeps 1, 10 and 60-minute velocity features per card and per device in Redis. Every write is idempotent, so reprocessing a whole topic changes nothing, and invalid records go to a quarantine table with a reason. See [ADR 0004](docs/architecture-decisions/0004-idempotent-writes-over-watermark-dedup.md).
+
 **Local infrastructure** ([docker-compose.yml](docker-compose.yml)) runs Kafka (KRaft, no ZooKeeper), PostgreSQL, Redis, an S3-compatible object store ([RustFS](https://github.com/rustfs/rustfs); see [ADR 0003](docs/architecture-decisions/0003-rustfs-as-local-s3.md)) and an Iceberg REST catalog. No cloud account is needed.
 
-**CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs lint plus unit and contract tests. It then starts the full stack and runs integration tests: every generated record must land in Kafka, and an Iceberg table must be created with its metadata written to S3.
+**CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs lint plus unit and contract tests. It then starts the full stack and runs integration tests: every generated record must land in Kafka, an Iceberg table must be created with its metadata written to S3, and the Spark job must produce exactly the expected rows and features, before and after a full replay.
 
 ### Measured so far
 
@@ -55,7 +57,7 @@ Every other performance claim waits for a benchmark in [docs/performance-testing
 
 ## Quickstart
 
-Requires Python 3.12. Docker is needed only for the Kafka path.
+Requires Python 3.12. Docker is needed only for the Kafka path; give it at least 3 GB of memory to run Spark.
 
 ```bash
 python -m venv .venv
@@ -71,10 +73,16 @@ python -m ingestion.generator --count 50000 --sink jsonl
 
 # live stream into Kafka at wall-clock pace
 docker compose up -d
-pip install -r requirements-kafka.txt
+pip install -r requirements-kafka.txt -r requirements-streaming.txt
+docker compose --profile streaming build
 FRAUD_STACK=1 pytest -m integration                    # Windows: $env:FRAUD_STACK=1; pytest -m integration
+docker compose --profile streaming up -d --build       # Spark stream processor
 python -m ingestion.generator --sink kafka --realtime --count 0
-docker compose --profile tools up -d   # Kafka UI on http://localhost:8088
+
+# in a second terminal
+pip install -r requirements-streaming.txt
+python -m streaming.show --entity device               # live features from Redis
+docker compose --profile tools up -d                   # Kafka UI on http://localhost:8088
 ```
 
 A small ready-made sample lives in [sample-data/demo](sample-data/demo/).
@@ -86,15 +94,15 @@ A small ready-made sample lives in [sample-data/demo](sample-data/demo/).
 - [x] Data contracts and contract tests
 - [x] Local stack: Kafka, PostgreSQL, Redis, S3 (RustFS), Iceberg
 - [x] CI with integration tests against the running stack
-- [ ] Stream processor: dedup, watermarks, per-card and per-device velocity features into Redis
-- [ ] Raw and feature tables in Iceberg
+- [x] Stream processor: dedup, event-time velocity features per card and device in Redis
+- [x] Raw and quarantine tables in Iceberg
+- [x] Effectively-once results, proven with a replay test
 - [ ] Point-in-time-correct training set and XGBoost baseline tracked in MLflow
 - [ ] Scoring API with per-decision reason codes
 - [ ] Investigation dashboard: alerts, the evidence behind each one, linked accounts
 - [ ] Architecture diagram, demo video
 
 **v2: what production would demand (weeks 6–8)**
-- [ ] Effectively-once feature updates, proven with a replay test
 - [ ] Event replay from Iceberg to rebuild features
 - [ ] Feature-freshness and model-drift monitoring
 - [ ] Account graph: connected-component features for mule rings

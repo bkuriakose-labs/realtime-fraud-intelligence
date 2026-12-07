@@ -1,3 +1,4 @@
 pytest>=8.3
 jsonschema>=4.23
 ruff>=0.8
+fakeredis>=2.26

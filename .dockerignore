@@ -1,0 +1,4 @@
+*
+!streaming
+!requirements-streaming.txt
+**/__pycache__
