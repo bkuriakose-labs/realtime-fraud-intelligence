@@ -4,7 +4,9 @@ Deterministic for a given seed. It models what makes stream processing hard, on 
 
 * late arrivals: some records reach the stream minutes after their ``event_time``;
 * duplicates: some records are emitted twice (at-least-once delivery upstream);
-* hard negatives: legitimate customers travel and buy abroad;
+* realistic pace: a customer pays about 1.5 times a day, so a burst stands out;
+* hard negatives: legitimate customers travel, visit several shops in a row, and make
+  quick in-app purchases that resemble card testing;
 * fraud that only shows up across events: bursts, new devices, shared devices across accounts.
 """
 
@@ -16,9 +18,11 @@ import itertools
 import math
 import random
 import uuid
+from array import array
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 
 from .model import Emitted, FraudLabel, Transaction
 
@@ -46,21 +50,38 @@ LEGIT_CATEGORY_WEIGHTS: dict[str, int] = {
 COUNTRIES = ("NL", "DE", "SE", "DK", "FI", "NO", "BE", "FR", "ES", "IT", "GB", "AU")
 FRAUD_PATTERNS = ("card_testing", "account_takeover", "mule_ring")
 FRAUD_PATTERN_WEIGHTS = (5, 3, 2)
+SECONDS_PER_DAY = 86_400
+# Extra payments that follow the first one, as inclusive (min, max).
+TRIP_EXTRA = (1, 4)
+APP_BURST_EXTRA = (2, 7)
 
 
 @dataclass(frozen=True)
 class SimConfig:
     seed: int = 42
-    customers: int = 2_000
+    customers: int = 20_000
+    payments_per_customer_per_day: float = 1.5
     merchants_per_market: int = 3
     start: datetime = datetime(2026, 12, 1, tzinfo=UTC)
-    events_per_second: float = 50.0
     fraud_scenario_rate: float = 0.002
     travel_rate: float = 0.03
+    shopping_trip_rate: float = 0.12
+    app_burst_rate: float = 0.01
     late_rate: float = 0.02
     max_lateness_s: float = 600.0
     duplicate_rate: float = 0.002
     currency: str = "EUR"
+
+    @classmethod
+    def for_rate(cls, events_per_second: float, **overrides) -> SimConfig:
+        """Size the population so the stream runs at this rate and customers stay realistic."""
+        per_day = overrides.get("payments_per_customer_per_day", cls.payments_per_customer_per_day)
+        customers = max(10, round(events_per_second * SECONDS_PER_DAY / per_day))
+        return cls(customers=customers, **overrides)
+
+    @property
+    def events_per_second(self) -> float:
+        return self.customers * self.payments_per_customer_per_day / SECONDS_PER_DAY
 
 
 @dataclass
@@ -70,7 +91,6 @@ class Customer:
     home_country: str
     devices: list[str]
     spend_scale: float
-    activity: float
 
 
 @dataclass(frozen=True)
@@ -96,8 +116,22 @@ class PaymentSimulator:
         self._seq = itertools.count()
         self._pending: list[_Pending] = []
 
-        self.customers = [self._new_customer() for _ in range(self.config.customers)]
-        self._customer_cum = list(itertools.accumulate(c.activity for c in self.customers))
+        # Only the activity weights are held in memory (8 bytes each). Customers are derived
+        # from their index on demand, so a population of a million costs about 8 MB.
+        self._customer_cum = array("d")
+        total = 0.0
+        for _ in range(self.config.customers):
+            total += self.rng.lognormvariate(0.0, 0.8)
+            self._customer_cum.append(total)
+        self._customer = lru_cache(maxsize=20_000)(self._derive_customer)
+
+        # One arrival can bring several payments, so arrivals are rarer than payments.
+        per_arrival = (
+            1
+            + self.config.shopping_trip_rate * sum(TRIP_EXTRA) / 2
+            + self.config.app_burst_rate * sum(APP_BURST_EXTRA) / 2
+        )
+        self._arrivals_per_second = self.config.events_per_second / per_arrival
 
         self.merchants: list[Merchant] = []
         self._market: dict[tuple[str, str], list[Merchant]] = {}
@@ -117,14 +151,14 @@ class PaymentSimulator:
         """Yield records in emission order, forever. ``event_time`` is not monotonic."""
         clock = self.config.start
         while True:
-            clock += timedelta(seconds=self.rng.expovariate(self.config.events_per_second))
+            clock += timedelta(seconds=self.rng.expovariate(self._arrivals_per_second))
             while self._pending and self._pending[0].emitted_at <= clock:
                 p = heapq.heappop(self._pending)
                 yield Emitted(p.emitted_at, p.transaction, p.label, p.is_duplicate)
             if self.rng.random() < self.config.fraud_scenario_rate:
                 self._fraud_scenario(clock)
             else:
-                self._schedule(self._legit(clock), pattern=None)
+                self._legit_arrival(clock)
 
     # ---------------------------------------------------------------- helpers
 
@@ -134,19 +168,20 @@ class PaymentSimulator:
     def _uuid(self) -> str:
         return str(uuid.UUID(int=self.rng.getrandbits(128), version=4))
 
-    def _new_customer(self) -> Customer:
+    def _derive_customer(self, index: int) -> Customer:
+        """The same seed and index always give the same customer."""
+        rng = random.Random(f"{self.config.seed}:{index}")
         return Customer(
-            customer_id=self._id("cus"),
-            card_id=self._id("card"),
-            home_country=self.rng.choice(COUNTRIES),
-            devices=[self._id("dev") for _ in range(self.rng.randint(1, 3))],
-            spend_scale=self.rng.lognormvariate(0.0, 0.35),
-            activity=self.rng.lognormvariate(0.0, 0.8),
+            customer_id=f"cus_{rng.getrandbits(48):012x}",
+            card_id=f"card_{rng.getrandbits(48):012x}",
+            home_country=rng.choice(COUNTRIES),
+            devices=[f"dev_{rng.getrandbits(48):012x}" for _ in range(rng.randint(1, 3))],
+            spend_scale=rng.lognormvariate(0.0, 0.35),
         )
 
     def _pick_customer(self) -> Customer:
         x = self.rng.random() * self._customer_cum[-1]
-        return self.customers[bisect.bisect_right(self._customer_cum, x)]
+        return self._customer(bisect.bisect_right(self._customer_cum, x))
 
     def _pick_category(self) -> str:
         x = self.rng.random() * self._category_cum[-1]
@@ -205,8 +240,30 @@ class PaymentSimulator:
 
     # ---------------------------------------------------------------- legitimate traffic
 
-    def _legit(self, when: datetime) -> Transaction:
+    def _legit_arrival(self, when: datetime) -> None:
+        """One payment, sometimes the start of a shopping trip or an in-app burst."""
         c = self._pick_customer()
+        cfg, roll = self.config, self.rng.random()
+        if roll < cfg.app_burst_rate:
+            self._app_burst(c, when)
+            return
+        self._schedule(self._legit(c, when), pattern=None)
+        if roll < cfg.app_burst_rate + cfg.shopping_trip_rate:
+            for _ in range(self.rng.randint(*TRIP_EXTRA)):
+                when += timedelta(seconds=self.rng.uniform(120.0, 1200.0))
+                self._schedule(self._legit(c, when), pattern=None)
+
+    def _app_burst(self, c: Customer, when: datetime) -> None:
+        """Quick small purchases in one app, on the customer's own device."""
+        merchant = self._merchant("digital_goods", c.home_country)
+        device = self.rng.choice(c.devices)
+        for _ in range(1 + self.rng.randint(*APP_BURST_EXTRA)):
+            amount = self.rng.randint(99, 999)
+            txn = self._txn(when, c, merchant, amount, "ecommerce", device, c.home_country)
+            self._schedule(txn, pattern=None)
+            when += timedelta(seconds=self.rng.uniform(15.0, 120.0))
+
+    def _legit(self, c: Customer, when: datetime) -> Transaction:
         category = self._pick_category()
         abroad = self.rng.random() < self.config.travel_rate
         country = self._foreign(c.home_country) if abroad else c.home_country
@@ -266,7 +323,8 @@ class PaymentSimulator:
         """Within ten minutes, several accounts on one device buy gift cards at one merchant."""
         ring_device = self._id("dev")
         merchant = self._merchant("gift_cards", self.rng.choice(COUNTRIES))
-        for member in self.rng.sample(self.customers, self.rng.randint(3, 6)):
+        members = self.rng.sample(range(self.config.customers), self.rng.randint(3, 6))
+        for member in map(self._customer, members):
             at = when + timedelta(seconds=self.rng.uniform(0.0, 600.0))
             amount = self.rng.randint(15_000, 50_000)
             txn = self._txn(

@@ -34,7 +34,8 @@ Details: [docs/architecture.md](docs/architecture.md) · decisions: [docs/archit
 | Late arrivals | ~2% of records reach the stream 30 s to 10 min after `event_time` | Windowed features must use event time, not arrival time |
 | Duplicates | ~0.2% of records are emitted twice with the same `transaction_id` | Deduplication; effectively-once feature updates |
 | Delayed labels | Fraud labels go to a separate topic, available 1 to 30 days after the payment | Training must respect `label_available_at`, or it leaks the future |
-| Hard negatives | ~3% of legitimate payments happen abroad | "Foreign country" alone must not mean fraud |
+| Realistic pace | Customers average 1.5 payments a day; a faster stream means more customers ([ADR 0005](docs/architecture-decisions/0005-realistic-customer-pace.md)) | Bursts stand out, so velocity features carry signal |
+| Hard negatives | ~3% of legitimate payments happen abroad; honest customers also go on shopping trips and make quick in-app purchases | Neither "foreign country" nor "several payments quickly" alone must mean fraud |
 | Card testing | Bursts of 5 to 15 tiny online payments, often followed by a large cash-out | Needs per-card velocity features |
 | Account takeover | New device, foreign IP, unusually large purchases | Needs device history and per-customer spend baselines |
 | Mule rings | 3 to 6 accounts share one device and buy gift cards at one merchant within 10 minutes | Needs graph features across accounts |
@@ -51,7 +52,7 @@ Details: [docs/architecture.md](docs/architecture.md) · decisions: [docs/archit
 
 | Measurement | Result | Setup |
 | --- | --- | --- |
-| Generator throughput, single process, no I/O | ~19,500 records/s | Intel Core (8 logical CPUs), Windows 11, Python 3.12, 200,000 records |
+| Generator throughput, single process, no I/O | ~9,700 records/s | Intel Core (8 logical CPUs), Windows 11, Python 3.12, 200,000 records |
 
 Every other performance claim waits for a benchmark in [docs/performance-testing.md](docs/performance-testing.md).
 
@@ -77,7 +78,7 @@ pip install -r requirements-kafka.txt -r requirements-streaming.txt
 docker compose --profile streaming build
 FRAUD_STACK=1 pytest -m integration                    # Windows: $env:FRAUD_STACK=1; pytest -m integration
 docker compose --profile streaming up -d --build       # Spark stream processor
-python -m ingestion.generator --sink kafka --realtime --count 0
+python -m ingestion.generator --sink kafka --realtime --eps 20 --count 0
 
 # in a second terminal
 pip install -r requirements-streaming.txt

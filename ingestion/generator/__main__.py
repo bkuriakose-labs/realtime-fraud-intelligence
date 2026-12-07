@@ -84,8 +84,13 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Generate synthetic payment transactions.")
     p.add_argument("--count", type=int, default=10_000, help="records to emit (0 = forever)")
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--customers", type=int, default=2_000)
-    p.add_argument("--eps", type=float, default=50.0, help="simulated events per second")
+    size = p.add_mutually_exclusive_group()
+    size.add_argument("--customers", type=int, default=SimConfig.customers, help="population size")
+    size.add_argument(
+        "--eps",
+        type=float,
+        help="simulated payments per second; sets the population so each customer stays realistic",
+    )
     p.add_argument(
         "--fraud-rate",
         type=float,
@@ -101,13 +106,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--speed", type=float, default=1.0, help="with --realtime: time multiplier")
     args = p.parse_args(argv)
 
-    config = SimConfig(
-        seed=args.seed,
-        customers=args.customers,
-        events_per_second=args.eps,
-        fraud_scenario_rate=args.fraud_rate,
-        start=datetime.now(UTC) if args.realtime else SimConfig.start,
-    )
+    options = {
+        "seed": args.seed,
+        "fraud_scenario_rate": args.fraud_rate,
+        "start": datetime.now(UTC) if args.realtime else SimConfig.start,
+    }
+    if args.eps:
+        config = SimConfig.for_rate(args.eps, **options)
+    else:
+        config = SimConfig(customers=args.customers, **options)
     if args.sink == "kafka":
         sink = KafkaSink(args.bootstrap, args.topic, args.labels_topic)
     elif args.sink == "jsonl":

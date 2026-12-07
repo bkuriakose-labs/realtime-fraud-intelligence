@@ -1,6 +1,7 @@
 import itertools
 import json
 from collections import Counter
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -123,3 +124,34 @@ def test_mule_ring_members_share_a_device():
             by_device.setdefault(e.transaction.device_id, set()).add(e.transaction.customer_id)
     assert by_device
     assert any(len(customers) >= 3 for customers in by_device.values())
+
+
+def test_customers_pay_at_a_realistic_pace():
+    cfg = SimConfig(customers=2_000, fraud_scenario_rate=0.0, duplicate_rate=0.0)
+    days = 10
+    end = cfg.start + timedelta(days=days)
+    stream = itertools.takewhile(lambda e: e.emitted_at < end, PaymentSimulator(cfg).events())
+    per_card = Counter(e.transaction.card_id for e in stream)
+    mean = sum(per_card.values()) / cfg.customers / days
+    assert mean == pytest.approx(cfg.payments_per_customer_per_day, rel=0.1)
+
+
+def test_for_rate_changes_the_population_not_the_pace():
+    slow, fast = SimConfig.for_rate(1.0), SimConfig.for_rate(20.0)
+    assert fast.customers == 20 * slow.customers
+    assert fast.payments_per_customer_per_day == slow.payments_per_customer_per_day
+    assert fast.events_per_second == pytest.approx(20.0)
+
+
+def test_honest_customers_also_pay_in_bursts(stream):
+    """Without honest bursts, any quick run of payments would mean fraud."""
+    fraud = {e.transaction.transaction_id for e in stream if e.label}
+    times: dict[str, list] = {}
+    for e in stream:
+        if not e.is_duplicate and e.transaction.transaction_id not in fraud:
+            times.setdefault(e.transaction.card_id, []).append(e.transaction.event_time)
+    bursts = 0
+    for ts in times.values():
+        ts.sort()
+        bursts += any(b - a <= timedelta(minutes=10) for a, b in zip(ts, ts[4:], strict=False))
+    assert bursts > 0
