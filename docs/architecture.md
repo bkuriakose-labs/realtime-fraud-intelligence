@@ -3,7 +3,7 @@
 ## Flow
 
 1. **Ingestion.** The generator publishes transactions to `payments.transactions.v1`, keyed by `card_id` so each card's events stay ordered within one partition. Fraud labels go to `payments.labels.v1`, each with the time it becomes available.
-2. **Stream processing.** One job deduplicates on `transaction_id`, assigns event-time watermarks, and keeps per-card, per-customer and per-device velocity and spend features. Online features go to Redis; raw events and feature snapshots go to Iceberg.
+2. **Stream processing.** One Spark job validates records, deduplicates on `transaction_id`, writes raw payments to Iceberg, and keeps per-card and per-device velocity features in Redis by event time. All writes are idempotent (ADR 0004). Invalid records go to a quarantine table.
 3. **Scoring.** The API reads online features, scores with the current model, and returns a decision with reason codes. Every decision is written to PostgreSQL with the feature values and model version used.
 4. **Training and evaluation.** Training sets are built from Iceberg as of each transaction's `event_time`, joining only labels whose `label_available_at` had passed at training time. Runs and models are tracked in MLflow.
 5. **Investigation.** A dashboard lists alerts and shows the features, reason codes and linked accounts behind each one.

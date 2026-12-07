@@ -9,8 +9,8 @@ jobs:
   python:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -26,14 +26,16 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install -r requirements-dev.txt -r requirements-kafka.txt
+      - run: pip install -r requirements-dev.txt -r requirements-kafka.txt -r requirements-streaming.txt
       - name: Start stack
-        run: docker compose up -d --wait
-      - name: Integration tests (Kafka, Iceberg catalog, S3)
+        run: |
+          docker compose up -d --wait
+          docker compose --profile streaming build
+      - name: Integration tests (Kafka, Iceberg, Redis, Spark)
         env:
           FRAUD_STACK: "1"
         run: pytest -q -m integration

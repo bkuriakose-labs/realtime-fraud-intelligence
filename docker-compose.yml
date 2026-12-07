@@ -1,6 +1,8 @@
 # Local stack for realtime-fraud-intelligence. Everything runs on a laptop; no cloud account needed.
 #   docker compose up -d          core services
+#   docker compose --profile streaming up -d --build   adds the Spark stream processor
 #   docker compose --profile tools up -d   adds Kafka UI on http://localhost:8088
+# `docker compose down` keeps data (named volumes); `down -v` deletes it.
 name: fraud-intel
 
 x-s3-env: &s3-env
@@ -26,6 +28,8 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes: ["kafka-data:/var/lib/kafka/data"]
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
       interval: 5s
@@ -60,7 +64,9 @@ services:
 
   redis:
     image: redis:7
+    command: ["redis-server", "--appendonly", "yes"]
     ports: ["6379:6379"]
+    volumes: ["redis-data:/data"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -97,15 +103,41 @@ services:
 
   iceberg-rest:
     image: tabulario/iceberg-rest:1.6.0
+    user: "0:0"   # local only: lets the catalog write its database to the named volume
     depends_on:
       s3-init: { condition: service_completed_successfully }
     ports: ["8181:8181"]
     environment:
       <<: *s3-env
+      CATALOG_URI: jdbc:sqlite:/catalog/iceberg.db
       CATALOG_WAREHOUSE: s3://warehouse/
       CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
       CATALOG_S3_ENDPOINT: http://s3:9000
       CATALOG_S3_PATH__STYLE__ACCESS: "true"
+    volumes: ["catalog-data:/catalog"]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/localhost/8181"]
+      interval: 5s
+      retries: 20
+
+  # Stream processor: Kafka -> Iceberg + Redis. Sized for an 8 GB laptop.
+  spark:
+    profiles: ["streaming"]
+    build:
+      context: .
+      dockerfile: streaming/Dockerfile
+    mem_limit: 1536m
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      iceberg-rest: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    environment:
+      <<: *s3-env
+      KAFKA_BOOTSTRAP: kafka:29092
+      ICEBERG_REST: http://iceberg-rest:8181
+      S3_ENDPOINT: http://s3:9000
+      REDIS_URL: redis://redis:6379/0
+    volumes: ["spark-checkpoints:/checkpoints"]
 
   kafka-ui:
     profiles: ["tools"]
@@ -118,5 +150,9 @@ services:
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
 
 volumes:
+  catalog-data:
+  kafka-data:
   postgres-data:
+  redis-data:
   s3-data:
+  spark-checkpoints:
