@@ -1,7 +1,7 @@
 import fakeredis
 import pytest
 
-from streaming.velocity import RETENTION_MS, Payment, read_velocity, write_payments
+from streaming.features import RETENTION_MS, Payment, read_velocity, write_payments
 
 T = 1_800_000_000_000
 MINUTE = 60_000
@@ -58,13 +58,13 @@ def test_device_sees_distinct_cards(client):
 def test_card_present_payment_has_no_device_history(client):
     write_payments(client, [pay(1, T, device=None)])
     assert read_velocity(client, "card", "card_a", T)["distinct_devices_1m"] == 0
-    assert client.keys("vel:device:*") == []
+    assert client.keys("feat:device:*") == []
 
 
 def test_history_beyond_retention_is_trimmed(client):
     write_payments(client, [pay(1, T - RETENTION_MS - 1)])
     write_payments(client, [pay(2, T)])
-    assert client.zcard("vel:card:card_a") == 1
+    assert client.zcard("feat:card:card_a") == 1
 
 
 def test_unknown_entity_reads_as_zeros(client):

@@ -59,9 +59,10 @@ def row_count(namespace: str, table: str) -> int:
 def run_job(run_id: str, checkpoint: str) -> str:
     env = {
         "TOPIC": f"it.stream.{run_id}",
+        "LABELS_TOPIC": f"it.labels.{run_id}",
         "ICEBERG_NAMESPACE": f"it_{run_id}",
         "REDIS_PREFIX": f"it-{run_id}",
-        "CHECKPOINT": f"/tmp/{checkpoint}",
+        "CHECKPOINTS": f"/tmp/{checkpoint}",
         "MAX_OFFSETS": "2000",  # several micro-batches, so duplicates can span batches
         "DRAIN": "1",
     }
@@ -107,10 +108,12 @@ def run_id():
 
     rid = uuid.uuid4().hex[:8]
     admin = AdminClient({"bootstrap.servers": BOOTSTRAP})
-    topic = f"it.stream.{rid}"
-    admin.create_topics([NewTopic(topic, num_partitions=3)])[topic].result(timeout=30)
+    topics = [f"it.stream.{rid}", f"it.labels.{rid}"]
+    for f in admin.create_topics([NewTopic(t, num_partitions=3) for t in topics]).values():
+        f.result(timeout=30)
     yield rid
-    admin.delete_topics([topic])[topic].result(timeout=30)
+    for f in admin.delete_topics(topics).values():
+        f.result(timeout=30)
     client = redis.Redis.from_url(REDIS)
     for k in client.scan_iter(f"it-{rid}:*", count=1000):
         client.delete(k)
@@ -125,12 +128,12 @@ def test_stream_is_exact_and_replay_changes_nothing(run_id):
     import redis
     from confluent_kafka import Producer
 
-    from streaming.velocity import read_velocity
+    from processing.training_set import load_tables
+    from streaming.features import PROFILE_SIZE, read_velocity
 
-    emitted = [
-        e.transaction.to_record()
-        for e in itertools.islice(PaymentSimulator(CONFIG).events(), COUNT)
-    ]
+    events = list(itertools.islice(PaymentSimulator(CONFIG).events(), COUNT))
+    emitted = [e.transaction.to_record() for e in events]
+    labels = [e.label.to_record() for e in events if e.label]
     unique = list({r["transaction_id"]: r for r in emitted}.values())
     assert len(unique) < len(emitted), "the test stream must contain duplicates"
 
@@ -146,22 +149,38 @@ def test_stream_is_exact_and_replay_changes_nothing(run_id):
         producer.poll(0)
     for value in bad:
         producer.produce(f"it.stream.{run_id}", value=value)
+    for label in [*labels, labels[0]]:  # one label is sent twice
+        producer.produce(f"it.labels.{run_id}", value=json.dumps(label))
     assert producer.flush(30) == 0
 
     client = redis.Redis.from_url(REDIS)
     expected = {entity: expected_features(unique, entity) for entity in ("card", "device")}
 
+    by_card: dict[str, list[tuple[int, str]]] = {}
+    for r in unique:
+        by_card.setdefault(r["card_id"], []).append((event_ms(r), r["transaction_id"]))
+
     def check() -> None:
         assert row_count(f"it_{run_id}", "transactions") == len(unique)
-        assert row_count(f"it_{run_id}", "transactions_quarantine") == len(bad)
+        assert row_count(f"it_{run_id}", "quarantine") == len(bad)
+        assert row_count(f"it_{run_id}", "labels") == len(labels)
+        for card, rows in by_card.items():
+            stored = client.zrange(f"it-{run_id}:profile:{card}", 0, -1)
+            want = {txn for _, txn in sorted(rows)[-PROFILE_SIZE:]}
+            assert {m.decode().split("|")[0] for m in stored} == want, card
         for entity, rows in expected.items():
             for entity_id, (as_of, want) in rows.items():
                 got = read_velocity(client, entity, entity_id, as_of, prefix=f"it-{run_id}")
                 assert got == want, (entity, entity_id)
 
     out = run_job(run_id, "first")
-    assert out.count("batch ") >= 2, "expected several micro-batches"
+    assert out.count("payments batch ") >= 2, "expected several micro-batches"
     check()
+
+    # Training reads the same tables through PyIceberg.
+    payments, stored_labels = load_tables(f"it_{run_id}")
+    assert set(payments["transaction_id"]) == {r["transaction_id"] for r in unique}
+    assert len(stored_labels) == len(labels)
 
     # A fresh checkpoint makes Spark reprocess the whole topic from the beginning.
     run_job(run_id, "replay")

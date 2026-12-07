@@ -67,6 +67,15 @@ class SimConfig:
     travel_rate: float = 0.03
     shopping_trip_rate: float = 0.12
     app_burst_rate: float = 0.01
+    # Honest online behaviour that looks suspicious on its own.
+    foreign_shop_rate: float = 0.20  # buying from a website in another country
+    vpn_rate: float = 0.03  # internet address appears to be in another country
+    unseen_device_rate: float = 0.03  # new phone, cleared cookies, someone else's laptop
+    shared_device_rate: float = 0.15  # second person of a household uses the first one's device
+    # Fraudsters who cover their tracks.
+    local_proxy_rate: float = 0.50  # internet address in the victim's own country
+    local_shop_rate: float = 0.50  # shop in the victim's own country
+    hijacked_device_rate: float = 0.25  # takeover through the victim's own device
     late_rate: float = 0.02
     max_lateness_s: float = 600.0
     duplicate_rate: float = 0.002
@@ -171,11 +180,13 @@ class PaymentSimulator:
     def _derive_customer(self, index: int) -> Customer:
         """The same seed and index always give the same customer."""
         rng = random.Random(f"{self.config.seed}:{index}")
+        shares = index % 2 == 1 and rng.random() < self.config.shared_device_rate
+        shared = self._customer(index - 1).devices[:1] if shares else []
         return Customer(
             customer_id=f"cus_{rng.getrandbits(48):012x}",
             card_id=f"card_{rng.getrandbits(48):012x}",
             home_country=rng.choice(COUNTRIES),
-            devices=[f"dev_{rng.getrandbits(48):012x}" for _ in range(rng.randint(1, 3))],
+            devices=shared + [f"dev_{rng.getrandbits(48):012x}" for _ in range(rng.randint(1, 3))],
             spend_scale=rng.lognormvariate(0.0, 0.35),
         )
 
@@ -267,14 +278,20 @@ class PaymentSimulator:
         category = self._pick_category()
         abroad = self.rng.random() < self.config.travel_rate
         country = self._foreign(c.home_country) if abroad else c.home_country
-        merchant = self._merchant(category, country)
         card_present = self.rng.random() < CATEGORIES[category][2]
+        if not card_present and self.rng.random() < self.config.foreign_shop_rate:
+            merchant = self._merchant(category, self._foreign(c.home_country))
+        else:
+            merchant = self._merchant(category, country)
         if card_present:
             channel, device, ip = "card_present", None, None
         else:
             channel = self.rng.choice(("ecommerce", "wallet"))
-            device = self.rng.choice(c.devices)
+            unseen = self.rng.random() < self.config.unseen_device_rate
+            device = self._id("dev") if unseen else self.rng.choice(c.devices)
             ip = country if abroad and self.rng.random() < 0.5 else c.home_country
+            if self.rng.random() < self.config.vpn_rate:
+                ip = self._foreign(c.home_country)
         amount = self._amount(category, c.spend_scale)
         return self._txn(when, c, merchant, amount, channel, device, ip)
 
@@ -289,32 +306,46 @@ class PaymentSimulator:
         else:
             self._mule_ring(when)
 
+    def _fraud_ip(self, victim: Customer) -> str:
+        if self.rng.random() < self.config.local_proxy_rate:
+            return victim.home_country
+        return self._foreign(victim.home_country)
+
+    def _fraud_merchant(self, category: str, victim: Customer) -> Merchant:
+        local = self.rng.random() < self.config.local_shop_rate
+        return self._merchant(
+            category, victim.home_country if local else self.rng.choice(COUNTRIES)
+        )
+
     def _card_testing(self, when: datetime) -> None:
         """A stolen card is probed with tiny payments, then often cashed out."""
         victim = self._pick_customer()
-        device, ip = self._id("dev"), self._foreign(victim.home_country)
+        device, ip = self._id("dev"), self._fraud_ip(victim)
         for _ in range(self.rng.randint(5, 15)):
             when += timedelta(seconds=self.rng.uniform(5.0, 40.0))
-            merchant = self._merchant("digital_goods", self.rng.choice(COUNTRIES))
+            merchant = self._fraud_merchant("digital_goods", victim)
             amount = self.rng.randint(50, 300)
             txn = self._txn(when, victim, merchant, amount, "ecommerce", device, ip)
             self._schedule(txn, "card_testing")
         if self.rng.random() < 0.6:
             when += timedelta(seconds=self.rng.uniform(60.0, 600.0))
-            merchant = self._merchant("electronics", self.rng.choice(COUNTRIES))
+            merchant = self._fraud_merchant("electronics", victim)
             amount = self._amount("electronics", victim.spend_scale, multiplier=4.0)
             txn = self._txn(when, victim, merchant, amount, "ecommerce", device, ip)
             self._schedule(txn, "card_testing")
 
     def _account_takeover(self, when: datetime) -> None:
-        """A new device from abroad makes a few unusually large purchases."""
+        """Someone else makes a few larger purchases, sometimes from the victim's own device."""
         victim = self._pick_customer()
-        device, ip = self._id("dev"), self._foreign(victim.home_country)
+        hijacked = self.rng.random() < self.config.hijacked_device_rate
+        device = self.rng.choice(victim.devices) if hijacked else self._id("dev")
+        ip = victim.home_country if hijacked else self._fraud_ip(victim)
         for _ in range(self.rng.randint(1, 3)):
             when += timedelta(seconds=self.rng.uniform(60.0, 900.0))
             category = self.rng.choice(("electronics", "gift_cards"))
-            merchant = self._merchant(category, self.rng.choice(COUNTRIES))
-            amount = self._amount(category, victim.spend_scale, multiplier=8.0)
+            merchant = self._fraud_merchant(category, victim)
+            multiplier = self.rng.uniform(2.0, 8.0)
+            amount = self._amount(category, victim.spend_scale, multiplier)
             channel = self.rng.choice(("ecommerce", "wallet"))
             txn = self._txn(when, victim, merchant, amount, channel, device, ip)
             self._schedule(txn, "account_takeover")

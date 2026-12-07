@@ -9,7 +9,7 @@ import argparse
 
 import redis
 
-from streaming.velocity import DEFAULT_PREFIX, read_velocity
+from streaming.features import DEFAULT_PREFIX, read_velocity
 
 
 def main() -> None:

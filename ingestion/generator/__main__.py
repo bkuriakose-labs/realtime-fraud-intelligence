@@ -6,7 +6,7 @@ import argparse
 import json
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .simulator import PaymentSimulator, SimConfig
@@ -20,10 +20,10 @@ def _dumps(record: dict) -> str:
 
 
 class StdoutSink:
-    def transaction(self, key: str, record: dict) -> None:
+    def transaction(self, key: str, record: dict, at: datetime) -> None:
         sys.stdout.write(_dumps(record) + "\n")
 
-    def label(self, key: str, record: dict) -> None:
+    def label(self, key: str, record: dict, at: datetime) -> None:
         pass  # labels go to files or Kafka only
 
     def close(self) -> None:
@@ -36,10 +36,10 @@ class JsonlSink:
         self._txns = (out_dir / "transactions.jsonl").open("w", encoding="utf-8")
         self._labels = (out_dir / "labels.jsonl").open("w", encoding="utf-8")
 
-    def transaction(self, key: str, record: dict) -> None:
+    def transaction(self, key: str, record: dict, at: datetime) -> None:
         self._txns.write(_dumps(record) + "\n")
 
-    def label(self, key: str, record: dict) -> None:
+    def label(self, key: str, record: dict, at: datetime) -> None:
         self._labels.write(_dumps(record) + "\n")
 
     def close(self) -> None:
@@ -48,7 +48,11 @@ class JsonlSink:
 
 
 class KafkaSink:
-    """Keyed by card_id so each card's events stay ordered within one partition."""
+    """Keyed by card_id so each card's events stay ordered within one partition.
+
+    The Kafka timestamp is the simulated arrival time, so history generated in minutes still
+    shows which payments had arrived when. Training depends on this.
+    """
 
     def __init__(self, bootstrap: str, txn_topic: str, label_topic: str) -> None:
         try:
@@ -66,23 +70,39 @@ class KafkaSink:
         )
         self._txn_topic, self._label_topic = txn_topic, label_topic
 
-    def _send(self, topic: str, key: str, record: dict) -> None:
-        self._producer.produce(topic, key=key.encode(), value=_dumps(record).encode())
+    def _send(self, topic: str, key: str, record: dict, at: datetime) -> None:
+        value, ms = _dumps(record).encode(), int(at.timestamp() * 1000)
+        while True:
+            try:
+                self._producer.produce(topic, key=key.encode(), value=value, timestamp=ms)
+                break
+            except BufferError:  # local queue full: let the broker catch up
+                self._producer.poll(1)
         self._producer.poll(0)
 
-    def transaction(self, key: str, record: dict) -> None:
-        self._send(self._txn_topic, key, record)
+    def transaction(self, key: str, record: dict, at: datetime) -> None:
+        self._send(self._txn_topic, key, record, at)
 
-    def label(self, key: str, record: dict) -> None:
-        self._send(self._label_topic, key, record)
+    def label(self, key: str, record: dict, at: datetime) -> None:
+        self._send(self._label_topic, key, record, at)
 
     def close(self) -> None:
-        self._producer.flush(30)
+        unsent = self._producer.flush(60)
+        if unsent:
+            raise SystemExit(f"{unsent} records were not delivered to Kafka")
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Generate synthetic payment transactions.")
-    p.add_argument("--count", type=int, default=10_000, help="records to emit (0 = forever)")
+    length = p.add_mutually_exclusive_group()
+    length.add_argument("--count", type=int, default=10_000, help="records to emit (0 = forever)")
+    length.add_argument("--days", type=float, help="emit this many simulated days instead")
+    p.add_argument(
+        "--start",
+        type=lambda s: datetime.fromisoformat(s).replace(tzinfo=UTC),
+        default=SimConfig.start,
+        help="first simulated day, e.g. 2026-09-15 (ignored with --realtime)",
+    )
     p.add_argument("--seed", type=int, default=42)
     size = p.add_mutually_exclusive_group()
     size.add_argument("--customers", type=int, default=SimConfig.customers, help="population size")
@@ -109,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     options = {
         "seed": args.seed,
         "fraud_scenario_rate": args.fraud_rate,
-        "start": datetime.now(UTC) if args.realtime else SimConfig.start,
+        "start": datetime.now(UTC) if args.realtime else args.start,
     }
     if args.eps:
         config = SimConfig.for_rate(args.eps, **options)
@@ -122,21 +142,24 @@ def main(argv: list[str] | None = None) -> int:
     else:
         sink = StdoutSink()
 
+    end = config.start + timedelta(days=args.days) if args.days else None
     wall_start = time.monotonic()
     emitted = labels = 0
     try:
         for e in PaymentSimulator(config).events():
+            if end and e.emitted_at >= end:
+                break
             if args.realtime:
                 sim_elapsed = (e.emitted_at - config.start).total_seconds() / args.speed
                 lag = sim_elapsed - (time.monotonic() - wall_start)
                 if lag > 0:
                     time.sleep(lag)
-            sink.transaction(e.transaction.card_id, e.transaction.to_record())
+            sink.transaction(e.transaction.card_id, e.transaction.to_record(), e.emitted_at)
             emitted += 1
             if e.label is not None:
-                sink.label(e.transaction.card_id, e.label.to_record())
+                sink.label(e.transaction.card_id, e.label.to_record(), e.emitted_at)
                 labels += 1
-            if args.count and emitted >= args.count:
+            if not end and args.count and emitted >= args.count:
                 break
     except KeyboardInterrupt:
         pass
