@@ -20,6 +20,7 @@ RUN set -e; cd /opt/spark/jars; \
 COPY requirements-streaming.txt /tmp/
 RUN pip3 install --no-cache-dir -r /tmp/requirements-streaming.txt
 COPY streaming /app/streaming
+COPY processing /app/processing
 
 USER spark
 WORKDIR /app

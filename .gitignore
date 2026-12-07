@@ -8,3 +8,6 @@ sample-data/generated/
 *.tfstate
 *.tfstate.*
 .env
+mlflow.db
+mlruns/
+mlartifacts/

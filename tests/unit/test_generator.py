@@ -155,3 +155,23 @@ def test_honest_customers_also_pay_in_bursts(stream):
         ts.sort()
         bursts += any(b - a <= timedelta(minutes=10) for a, b in zip(ts, ts[4:], strict=False))
     assert bursts > 0
+
+
+def test_no_single_online_signal_gives_fraud_away(stream):
+    """Honest payments must show each suspicious sign, and fraud must sometimes lack it."""
+    fraud_ids = {e.transaction.transaction_id for e in stream if e.label}
+    seen: dict[str, set[str]] = {}
+    counts = {sign: Counter() for sign in ("foreign_shop", "new_device")}
+    for e in stream:
+        t = e.transaction
+        if e.is_duplicate or t.channel == "card_present":
+            continue
+        is_fraud = t.transaction_id in fraud_ids
+        counts["foreign_shop"][is_fraud, t.ip_country != t.merchant_country] += 1
+        devices = seen.setdefault(t.card_id, set())
+        if devices:
+            counts["new_device"][is_fraud, t.device_id not in devices] += 1
+        devices.add(t.device_id)
+    for sign, c in counts.items():
+        assert c[False, True] > 0.02 * (c[False, True] + c[False, False]), sign
+        assert c[True, False] > 0.02 * (c[True, True] + c[True, False]), sign
