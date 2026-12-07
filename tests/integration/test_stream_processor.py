@@ -28,8 +28,15 @@ CATALOG = os.environ.get("ICEBERG_REST", "http://localhost:8181/v1")
 REDIS = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
 
 COUNT = 5_000
-# One event per second: the stream spans ~80 minutes, longer than the retained history.
-CONFIG = SimConfig(seed=11, events_per_second=1.0, fraud_scenario_rate=0.02, duplicate_rate=0.02)
+# Deliberately busier than real customers (about one event per second over 2,000 of them), so
+# every window holds several payments and the stream outlasts the retained history.
+CONFIG = SimConfig(
+    seed=11,
+    customers=2_000,
+    payments_per_customer_per_day=43.2,
+    fraud_scenario_rate=0.02,
+    duplicate_rate=0.02,
+)
 WINDOWS_MS = {"1m": 60_000, "10m": 600_000, "60m": 3_600_000}
 
 
