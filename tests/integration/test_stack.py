@@ -71,7 +71,8 @@ def test_generator_publishes_every_record_to_kafka(capsys, private_topics):
         ]
     )
 
-    summary = capsys.readouterr().err  # "emitted N transactions, M fraud labels"
+    # The last stderr line is the summary: "emitted N transactions, M fraud labels".
+    summary = capsys.readouterr().err.strip().splitlines()[-1]
     labels = int(summary.split(",")[1].split()[0])
     assert labels > 0
     assert total_offsets(txn_topic) == 5000

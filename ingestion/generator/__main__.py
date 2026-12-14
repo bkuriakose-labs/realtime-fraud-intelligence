@@ -203,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     # Enough to replay this exact run later, for example to recover its fraud labels.
     print(
         f"simulating: seed={config.seed} start={config.start.isoformat()} "
-        f"customers={config.customers:,} fraud_scenario_rate={config.fraud_scenario_rate}",
+        f"customers={config.customers} fraud_scenario_rate={config.fraud_scenario_rate}",
         file=sys.stderr,
     )
     wall_start = time.monotonic()
