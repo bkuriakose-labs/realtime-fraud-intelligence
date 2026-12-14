@@ -1,13 +1,14 @@
-﻿# api
+# api
 
-Scoring API: for each card payment, returns `approve` or `review`, a fraud score, and the reasons behind it, and records the decision in PostgreSQL. Design: [ADR 0007](../docs/architecture-decisions/0007-scoring-api.md).
+Scoring API: for each card payment, returns `approve` or `review`, a fraud score, and the reasons behind it, and records the decision in PostgreSQL. It also serves the investigation dashboard and its endpoints. Design: [ADR 0007](../docs/architecture-decisions/0007-scoring-api.md), [ADR 0008](../docs/architecture-decisions/0008-investigation-dashboard.md).
 
 | File | Purpose |
 | --- | --- |
 | `app.py` | FastAPI app: validation, features from Redis, scoring, decision |
 | `model.py` | Loads the `champion` model and its threshold from MLflow |
 | `reasons.py` | Turns per-feature contributions into plain-language reason codes |
-| `store.py` | Decisions in PostgreSQL, written once per payment |
+| `store.py` | Decisions and verdicts in PostgreSQL; decisions written once per payment |
+| `investigation.py` | Alerts, the evidence for one, verdicts, live stats |
 | `benchmark.py` | Latency and throughput against a running API |
 
 ## Run it
@@ -20,7 +21,7 @@ python -m ml.promote        # make the newest model version the one served
 uvicorn api.app:app --port 8000
 ```
 
-Interactive docs: http://127.0.0.1:8000/docs
+Interactive docs: http://127.0.0.1:8000/docs · dashboard: http://127.0.0.1:8000/
 
 ## Endpoints
 
@@ -30,6 +31,11 @@ Interactive docs: http://127.0.0.1:8000/docs
 | `GET` | `/v1/decisions/{transaction_id}` | A stored decision |
 | `GET` | `/v1/model` | The served model version, threshold and features |
 | `GET` | `/health` | 200 when Redis and PostgreSQL answer, otherwise 503 |
+| `GET` | `/v1/alerts?status=open\|reviewed\|all` | Payments sent for review, newest first, with the main reason and any verdict |
+| `GET` | `/v1/alerts/{transaction_id}` | One decision with its evidence: the card's and device's payments, linked accounts |
+| `POST` | `/v1/alerts/{transaction_id}/review` | Record a verdict: `{"outcome": "fraud" \| "not_fraud", "note": "..."}` |
+| `GET` | `/v1/stats?minutes=60` | Counts, latency and per-minute totals for the dashboard |
+| `GET` | `/dashboard/` | The investigation dashboard |
 
 Example answer for a card-testing payment: one device had tried eight cards in three minutes.
 

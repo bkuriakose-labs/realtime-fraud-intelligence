@@ -15,6 +15,8 @@ COLUMNS = (
     "event_time",
     "scored_at",
     "card_id",
+    "device_id",
+    "customer_id",
     "amount_minor",
     "score",
     "threshold",
@@ -22,9 +24,13 @@ COLUMNS = (
     "model_version",
     "reasons",
     "features",
+    "payment",
     "latency_ms",
 )
+JSON_COLUMNS = ("reasons", "features", "payment")
 
+# Safe to run on every start: creates what is missing, and adds the columns introduced in
+# week 5 to a table created in week 4 (rows scored before then keep nulls there).
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS decisions (
     transaction_id  text PRIMARY KEY,
@@ -40,9 +46,33 @@ CREATE TABLE IF NOT EXISTS decisions (
     features        jsonb NOT NULL,
     latency_ms      double precision NOT NULL
 );
+ALTER TABLE decisions
+    ADD COLUMN IF NOT EXISTS device_id   text,
+    ADD COLUMN IF NOT EXISTS customer_id text,
+    ADD COLUMN IF NOT EXISTS payment     jsonb;
 CREATE INDEX IF NOT EXISTS decisions_review_idx
     ON decisions (scored_at DESC) WHERE decision = 'review';
+CREATE INDEX IF NOT EXISTS decisions_card_idx ON decisions (card_id, event_time DESC);
+CREATE INDEX IF NOT EXISTS decisions_device_idx
+    ON decisions (device_id, event_time DESC) WHERE device_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS decisions_scored_idx ON decisions (scored_at DESC);
+
+-- An analyst's verdict on an alert. The latest verdict counts; it can be corrected.
+CREATE TABLE IF NOT EXISTS reviews (
+    transaction_id  text PRIMARY KEY REFERENCES decisions (transaction_id),
+    outcome         text NOT NULL CHECK (outcome IN ('fraud', 'not_fraud')),
+    note            text NOT NULL DEFAULT '',
+    reviewed_at     timestamptz NOT NULL DEFAULT now()
+);
 """
+
+
+def iso(row: dict) -> dict:
+    """Timestamps as ISO 8601 strings, the way the API returns them."""
+    for k, v in row.items():
+        if hasattr(v, "isoformat"):
+            row[k] = v.isoformat()
+    return row
 
 
 class DecisionStore(Protocol):
@@ -91,10 +121,7 @@ class PostgresStore:
     def _row(self, row: dict | None) -> dict | None:
         if row is None:
             return None
-        out = dict(row)
-        for k in ("event_time", "scored_at"):
-            out[k] = out[k].isoformat()
-        return out
+        return iso(dict(row))
 
     def get(self, transaction_id: str) -> dict | None:
         with self.pool.connection() as conn:
@@ -105,10 +132,7 @@ class PostgresStore:
         return self._row(row)
 
     def save(self, decision: dict) -> tuple[dict, bool]:
-        values = [
-            json.dumps(decision[c]) if c in ("reasons", "features") else decision[c]
-            for c in COLUMNS
-        ]
+        values = [json.dumps(decision[c]) if c in JSON_COLUMNS else decision[c] for c in COLUMNS]
         with self.pool.connection() as conn:
             inserted = conn.execute(
                 f"INSERT INTO decisions ({', '.join(COLUMNS)}) "

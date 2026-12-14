@@ -13,13 +13,19 @@ import os
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from api.investigation import router as investigation_router
 from api.reasons import top_reasons
 from streaming.features import DEFAULT_PREFIX, Payment, online_features
+
+DASHBOARD_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 CATEGORY = Literal[
     "grocery", "fuel", "restaurants", "fashion", "electronics", "travel", "digital_goods",
@@ -73,6 +79,8 @@ def decide(payment: PaymentIn, features: dict[str, float], scorer, started: floa
         "event_time": payment.event_time.astimezone(UTC).isoformat(),
         "scored_at": datetime.now(UTC).isoformat(),
         "card_id": payment.card_id,
+        "device_id": payment.device_id,
+        "customer_id": payment.customer_id,
         "amount_minor": payment.amount_minor,
         "score": round(score, 6),
         "threshold": scorer.threshold,
@@ -80,6 +88,7 @@ def decide(payment: PaymentIn, features: dict[str, float], scorer, started: floa
         "model_version": str(scorer.version),
         "reasons": [r.as_dict() for r in top_reasons(contributions)],
         "features": {k: _clean(v) for k, v in features.items()},
+        "payment": payment.model_dump(mode="json"),
         "latency_ms": round((time.perf_counter() - started) * 1000, 3),
     }
 
@@ -147,6 +156,13 @@ def create_app(scorer=None, redis_client=None, store=None, prefix: str | None = 
     def model_info(request: Request) -> dict:
         sc = request.app.state.scorer
         return {"version": sc.version, "threshold": sc.threshold, "features": list(sc.features)}
+
+    app.include_router(investigation_router)
+    app.mount("/dashboard", StaticFiles(directory=DASHBOARD_DIR, html=True), name="dashboard")
+
+    @app.get("/", include_in_schema=False)
+    def root() -> RedirectResponse:
+        return RedirectResponse("/dashboard/")
 
     @app.get("/health")
     def health(request: Request) -> dict:

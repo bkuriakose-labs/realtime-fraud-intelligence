@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fraud investigation</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1>Fraud investigation</h1>
+      <span class="sub" id="model">Model …</span>
+    </div>
+    <div class="live" id="live" aria-live="polite"><span class="dot"></span><span id="live-text">Connecting…</span></div>
+  </header>
+
+  <section class="overview" aria-label="Last 60 minutes">
+    <div class="tiles" id="tiles"></div>
+    <div class="charts">
+      <figure class="card chart" id="chart-scored">
+        <figcaption><span class="title">Payments scored per minute</span><span class="sub">last 60 minutes</span></figcaption>
+        <div class="plot"></div>
+        <details class="table-view"><summary>Show as table</summary><div class="tv"></div></details>
+      </figure>
+      <figure class="card chart" id="chart-alerts">
+        <figcaption><span class="title">Alerts per minute</span><span class="sub">payments sent for review, last 60 minutes</span></figcaption>
+        <div class="plot"></div>
+        <details class="table-view"><summary>Show as table</summary><div class="tv"></div></details>
+      </figure>
+    </div>
+  </section>
+
+  <main class="work">
+    <section class="card queue" aria-label="Alert queue">
+      <div class="queue-head">
+        <h2>Alerts</h2>
+        <div class="tabs" role="tablist">
+          <button role="tab" data-status="open" aria-selected="true">Open</button>
+          <button role="tab" data-status="reviewed" aria-selected="false">Reviewed</button>
+          <button role="tab" data-status="all" aria-selected="false">All</button>
+        </div>
+      </div>
+      <ol class="alerts" id="alerts"></ol>
+    </section>
+
+    <section class="card detail" id="detail" aria-live="polite">
+      <p class="empty">Pick an alert on the left to see why it was flagged.</p>
+    </section>
+  </main>
+
+  <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+</body>
+</html>

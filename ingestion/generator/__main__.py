@@ -92,6 +92,55 @@ class KafkaSink:
             raise SystemExit(f"{unsent} records were not delivered to Kafka")
 
 
+class GatewaySink:
+    """Plays the payment gateway: score each payment with the API, then publish it to Kafka.
+
+    That is the order of a real authorisation: the decision is needed before the payment is
+    accepted, and the stream processor learns about the payment afterwards. Duplicates are
+    sent to the API again, which answers with the stored decision. If the API cannot answer,
+    the payment is still published, as a gateway would fall back to its own rules.
+    """
+
+    def __init__(self, api: str, kafka: KafkaSink) -> None:
+        try:
+            import httpx
+        except ImportError as exc:  # pragma: no cover - optional dependency
+            raise SystemExit("Gateway sink needs: pip install -r requirements-api.txt") from exc
+        self._http = httpx.Client(base_url=api, timeout=5)
+        self._kafka = kafka
+        self.scored = self.alerts = self.replayed = self.failed = 0
+
+    def transaction(self, key: str, record: dict, at: datetime) -> None:
+        try:
+            r = self._http.post("/v1/score", json=record)
+            r.raise_for_status()
+            answer = r.json()
+            self.scored += 1
+            self.alerts += answer["decision"] == "review"
+            self.replayed += bool(answer["replayed"])
+        except Exception as exc:
+            self.failed += 1
+            if self.failed <= 3 or self.failed % 100 == 0:
+                print(f"scoring failed ({self.failed}): {exc}", file=sys.stderr)
+        self._kafka.transaction(key, record, at)
+        if self.scored and self.scored % 500 == 0:
+            print(self.summary(), file=sys.stderr)
+
+    def label(self, key: str, record: dict, at: datetime) -> None:
+        self._kafka.label(key, record, at)
+
+    def summary(self) -> str:
+        return (
+            f"scored {self.scored}, sent for review {self.alerts}, "
+            f"retries answered from store {self.replayed}, scoring failures {self.failed}"
+        )
+
+    def close(self) -> None:
+        self._http.close()
+        self._kafka.close()
+        print(self.summary(), file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Generate synthetic payment transactions.")
     length = p.add_mutually_exclusive_group()
@@ -117,7 +166,13 @@ def main(argv: list[str] | None = None) -> int:
         default=SimConfig.fraud_scenario_rate,
         help="chance that each new event starts a fraud scenario instead",
     )
-    p.add_argument("--sink", choices=("stdout", "jsonl", "kafka"), default="stdout")
+    p.add_argument(
+        "--sink",
+        choices=("stdout", "jsonl", "kafka", "gateway"),
+        default="stdout",
+        help="gateway: score each payment with the API, then publish it to Kafka",
+    )
+    p.add_argument("--api", default="http://127.0.0.1:8000", help="scoring API, for --sink gateway")
     p.add_argument("--out", type=Path, default=Path("sample-data/generated"))
     p.add_argument("--bootstrap", default="localhost:9092")
     p.add_argument("--topic", default=TRANSACTIONS_TOPIC)
@@ -135,7 +190,9 @@ def main(argv: list[str] | None = None) -> int:
         config = SimConfig.for_rate(args.eps, **options)
     else:
         config = SimConfig(customers=args.customers, **options)
-    if args.sink == "kafka":
+    if args.sink == "gateway":
+        sink = GatewaySink(args.api, KafkaSink(args.bootstrap, args.topic, args.labels_topic))
+    elif args.sink == "kafka":
         sink = KafkaSink(args.bootstrap, args.topic, args.labels_topic)
     elif args.sink == "jsonl":
         sink = JsonlSink(args.out)
