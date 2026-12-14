@@ -1,3 +1,7 @@
+
+
+https://github.com/user-attachments/assets/cc7c7f0f-e511-415c-ba0b-c02537a80110
+
 # Real-Time Financial Risk & Fraud Intelligence
 
 A streaming fraud-detection platform for card payments: it scores each transaction as it happens, flags connected suspicious accounts, and gives investigators the evidence behind every alert.
