@@ -4,7 +4,7 @@ A streaming fraud-detection platform for card payments: it scores each transacti
 
 Payment platforms must stop fraud **without slowing legitimate customers**. That makes this a data-engineering problem as much as an ML one. Features must be fresh within seconds, late and duplicate events must not distort them, labels arrive weeks after the payment, and every decision must be explainable to an investigator and a regulator.
 
-> **Status: week 3 of 8.** The synthetic payment stream, its data contracts, the local infrastructure, the stream processor and a baseline model are in place. Live scoring, the account graph and the investigation UI follow; see [Roadmap](#roadmap). This README only claims what the repo demonstrates today.
+> **Status: week 4 of 8.** The synthetic payment stream, its data contracts, the local infrastructure, the stream processor, a baseline model and a live scoring API with reason codes are in place. The investigation UI and the account graph follow; see [Roadmap](#roadmap). This README only claims what the repo demonstrates today.
 
 ## Architecture (target)
 
@@ -46,6 +46,8 @@ Details: [docs/architecture.md](docs/architecture.md) · decisions: [docs/archit
 
 **A baseline model trained only on what was known at the time** ([ml](ml/), [processing](processing/)). Training and serving share one feature definition, and tests prove that training features match what Redis would have served. On simulated payments from after the training date, the model catches 97.5% of fraudulent payments while wrongly flagging 0.12% of honest ones; simple hand-written rules catch 62.0% and wrongly flag 1.27%. Simulated fraud is tidier than real fraud, so read the [model card](docs/model-card.md) with the numbers. See also [ADR 0006](docs/architecture-decisions/0006-point-in-time-training.md).
 
+**A scoring API that explains every decision** ([api](api/)). For each payment it reads the card's and device's recent history from Redis with the same feature code training uses, scores it with the model version promoted to `champion`, and answers `approve` or `review`. The answer comes with up to three reasons in plain language, such as "Several cards used on this device in the last 10 minutes", taken from the features that raised the score. Each decision is written once to PostgreSQL with its score, model version and every feature value. A retried request gets the same answer back, and if Redis is down the API refuses to score rather than guess. See [ADR 0007](docs/architecture-decisions/0007-scoring-api.md).
+
 **Local infrastructure** ([docker-compose.yml](docker-compose.yml)) runs Kafka (KRaft, no ZooKeeper), PostgreSQL, Redis, an S3-compatible object store ([RustFS](https://github.com/rustfs/rustfs); see [ADR 0003](docs/architecture-decisions/0003-rustfs-as-local-s3.md)) and an Iceberg REST catalog. No cloud account is needed.
 
 **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs lint plus unit and contract tests. It then starts the full stack and runs integration tests: every generated record must land in Kafka, an Iceberg table must be created with its metadata written to S3, and the Spark job must produce exactly the expected rows and features, before and after a full replay.
@@ -55,6 +57,8 @@ Details: [docs/architecture.md](docs/architecture.md) · decisions: [docs/archit
 | Measurement | Result | Setup |
 | --- | --- | --- |
 | Generator throughput, single process, no I/O | ~9,700 to 15,600 records/s across runs, depending on laptop load | Intel Core (8 logical CPUs), Windows 11, Python 3.12, 200,000 records |
+| Scoring API, one client | Round trip p50 26 ms, p99 36 ms; 40 payments/s | Same laptop; one API process; Redis and PostgreSQL in Docker; 1,000 payments |
+| Scoring API, 8 clients at once | ~100 payments/s before requests queue; round trip p50 79 ms, p99 167 ms | Same |
 
 Every other performance claim waits for a benchmark in [docs/performance-testing.md](docs/performance-testing.md).
 
@@ -65,7 +69,7 @@ Requires Python 3.12. Docker is needed only for the Kafka path; give it at least
 ```bash
 python -m venv .venv
 source .venv/bin/activate          # Windows PowerShell: .\.venv\Scripts\Activate.ps1
-pip install -r requirements-dev.txt -r requirements-ml.txt -r requirements-streaming.txt
+pip install -r requirements-dev.txt -r requirements-ml.txt -r requirements-streaming.txt -r requirements-api.txt
 pytest -q
 
 # 1,000 transactions to the terminal
@@ -88,7 +92,14 @@ python -m streaming.show --entity device               # live features from Redi
 docker compose --profile tools up -d                   # Kafka UI on http://localhost:8088
 ```
 
-To train the model, follow the steps in the [model card](docs/model-card.md#reproduce).
+To train the model, follow the steps in the [model card](docs/model-card.md#reproduce). Then serve it:
+
+```bash
+pip install -r requirements-api.txt
+python -m ml.promote                                    # newest model version goes live
+uvicorn api.app:app --port 8000                         # docs at http://127.0.0.1:8000/docs
+python -m api.benchmark                                 # latency and throughput
+```
 
 A small ready-made sample lives in [sample-data/demo](sample-data/demo/).
 
@@ -103,7 +114,7 @@ A small ready-made sample lives in [sample-data/demo](sample-data/demo/).
 - [x] Raw and quarantine tables in Iceberg
 - [x] Effectively-once results, proven with a replay test
 - [x] Point-in-time-correct training set and XGBoost baseline tracked in MLflow
-- [ ] Scoring API with per-decision reason codes
+- [x] Scoring API with per-decision reason codes
 - [ ] Investigation dashboard: alerts, the evidence behind each one, linked accounts
 - [ ] Architecture diagram, demo video
 

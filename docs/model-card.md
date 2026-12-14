@@ -50,6 +50,9 @@ docker compose --profile streaming build
 python -m ingestion.generator --sink kafka --customers 5000 --start 2026-09-20 --days 75
 docker compose --profile streaming run --rm -e DRAIN=1 spark
 python -m ml.train
+python -m ml.promote     # serve it through the scoring API
 ```
 
 Start from empty volumes; other payments in the tables would change the result.
+
+On 2026-12-14 the model was retrained from commit `bd45363` on the same data as `fraud-scorer` v2. Every metric and the threshold matched v1 exactly. Version 2 is the `champion` the scoring API serves.
