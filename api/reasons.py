@@ -3,10 +3,16 @@
 The scorer gives each feature's contribution to the score in log-odds (XGBoost's SHAP values).
 Only features that raised the risk become reasons. Related features share a code, so "many
 payments on this card" appears once even when the 1, 10 and 60-minute counts all contributed.
+
+A reason describes the value the model actually saw. A card with no history has no usual
+amount, so the model's reaction to that missing value reads "No payment history on this card",
+never "Amount is unusual".
 """
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 WINDOW_WORDS = {"1m": "1 minute", "10m": "10 minutes", "60m": "60 minutes"}
@@ -54,8 +60,19 @@ class Reason:
         }
 
 
-def describe(feature: str) -> tuple[str, str]:
-    """The reason code and description for one model feature."""
+NO_HISTORY = ("THIN_HISTORY", "No payment history on this card")
+
+
+def _missing(value: float | None) -> bool:
+    return value is None or (isinstance(value, float) and math.isnan(value))
+
+
+def describe(feature: str, value: float | None = 0.0) -> tuple[str, str]:
+    """The reason code and description for one model feature, given the value it had."""
+    if feature == "amount_vs_usual" and _missing(value):
+        return NO_HISTORY
+    if feature == "profile_payments" and value == 0:
+        return NO_HISTORY
     if feature in _SINGLE:
         return _SINGLE[feature]
     if feature.startswith("category_"):
@@ -69,17 +86,22 @@ def describe(feature: str) -> tuple[str, str]:
 
 
 def top_reasons(
-    contributions: dict[str, float], limit: int = 3, floor: float = 0.05
+    contributions: dict[str, float],
+    features: Mapping[str, float | None] | None = None,
+    limit: int = 3,
+    floor: float = 0.05,
 ) -> list[Reason]:
     """The features that raised the risk most, one per reason code, largest first.
 
-    Contributions below ``floor`` log-odds are noise, not reasons.
+    ``features`` holds the values that were scored, so a missing value is described as
+    missing. Contributions below ``floor`` log-odds are noise, not reasons.
     """
+    values = features or {}
     best: dict[str, Reason] = {}
     for feature, impact in contributions.items():
         if impact < floor:
             continue
-        code, text = describe(feature)
+        code, text = describe(feature, values.get(feature, 0.0))
         if code not in best or impact > best[code].impact:
             best[code] = Reason(code, text, feature, impact)
     return sorted(best.values(), key=lambda r: r.impact, reverse=True)[:limit]

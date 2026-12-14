@@ -38,6 +38,22 @@ def test_different_seed_different_stream():
     assert a != b
 
 
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"start": SimConfig.start + timedelta(days=30)},
+        {"customers": 5_000},
+        {"fraud_scenario_rate": 0.02},
+    ],
+)
+def test_same_seed_other_run_shares_no_transaction_ids(other):
+    """Regression: a live demo and the stored history both used seed 42 and shared 23,565 ids,
+    so the lakehouse's insert-if-new MERGE silently dropped the later payments."""
+    a = {e.transaction.transaction_id for e in take(2_000, seed=42)}
+    b = {e.transaction.transaction_id for e in take(2_000, seed=42, **other)}
+    assert not a & b
+
+
 def test_transactions_match_contract(stream):
     v = validator("transaction.v1.schema.json")
     for e in stream[:5_000]:

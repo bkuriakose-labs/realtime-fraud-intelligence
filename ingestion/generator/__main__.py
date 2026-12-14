@@ -200,6 +200,12 @@ def main(argv: list[str] | None = None) -> int:
         sink = StdoutSink()
 
     end = config.start + timedelta(days=args.days) if args.days else None
+    # Enough to replay this exact run later, for example to recover its fraud labels.
+    print(
+        f"simulating: seed={config.seed} start={config.start.isoformat()} "
+        f"customers={config.customers:,} fraud_scenario_rate={config.fraud_scenario_rate}",
+        file=sys.stderr,
+    )
     wall_start = time.monotonic()
     emitted = labels = 0
     try:

@@ -68,7 +68,8 @@ Details: [docs/architecture.md](docs/architecture.md) · decisions: [docs/archit
 | Generator throughput, single process, no I/O | ~9,700 to 15,600 records/s across runs, depending on laptop load | Intel Core (8 logical CPUs), Windows 11, Python 3.12, 200,000 records |
 | Scoring API, one client | Round trip p50 26 ms, p99 36 ms; 40 payments/s | Same laptop; one API process; Redis and PostgreSQL in Docker; 1,000 payments |
 | Scoring API, 8 clients at once | ~100 payments/s before requests queue; round trip p50 79 ms, p99 167 ms | Same |
-| Live run through the gateway | 4,000 payments at 20/s; scoring p50 19.5 ms; 1.7% sent for review (cold start, see [ADR 0008](docs/architecture-decisions/0008-investigation-dashboard.md#what-the-live-run-showed)) | Same; Spark stream processor running |
+| Live run through the gateway | 4,000 payments at 20/s; scoring p50 19.5 ms; 1.7% sent for review | Same; Spark stream processor running |
+| Demo run, scored live (labels recovered by replaying the simulator) | 62,337 payments at 20/s, 9.6% of them fraud (fraud rate raised for the demo). 90.2% of fraud caught; 84.9% of alerts were fraud; 1.70% of honest payments flagged, against 0.12% offline, mostly cards with no history ([ADR 0008](docs/architecture-decisions/0008-investigation-dashboard.md#what-the-live-run-showed)) | Same; `--eps 20 --fraud-rate 0.02` |
 
 Every other performance claim waits for a benchmark in [docs/performance-testing.md](docs/performance-testing.md).
 

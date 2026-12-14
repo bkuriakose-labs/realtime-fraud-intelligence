@@ -25,6 +25,21 @@ An alert is only useful if an analyst can quickly see why it fired, what else th
 
 About 1.7% of live payments were sent for review, against 0.12% false alerts in the offline evaluation. More than half of the live alerts had "Amount is unusual for this card" as the main reason, with low scores (about 0.3) on cards with almost no history. A live run starts with nearly empty history in Redis, so most cards look new. The offline evaluation used months of history. The remaining alerts were the simulated fraud patterns (bursts of tiny payments, many cards on one device), scored 0.93 and above. Rebuilding features from Iceberg before going live (v2, "event replay") is the fix; until then the gap is documented rather than hidden.
 
+**Update, 15 December 2026: "cold start" was only part of the story.** The recorded demo ran 53 minutes (62,337 payments, `--eps 20 --fraud-rate 0.02`) and sent 10.2% for review, with no decline over time. The fraud labels for that run were recovered by replaying the deterministic simulator, which reproduced every one of its transaction ids:
+
+| | Demo run | Offline test |
+| --- | --- | --- |
+| Payments that were fraud | 9.6% (rate raised for the demo) | 0.9% |
+| Fraud caught | 90.2% | 97.5% |
+| Alerts that were fraud | 84.9% | 88.1% |
+| Honest payments flagged | 1.70% | 0.12% |
+
+- Most alerts were real fraud. The high alert rate comes from the demo's fraud rate, not from false alarms.
+- The false-alarm gap is real, and it comes from cards with no history: 1.74% of those honest payments were flagged, against 0.27% of cards with history. With `--eps 20` the simulator sizes its population at 1.15 million customers, so 97% of demo payments came from a card never seen before, and that does not fade within an hour. In training, only 0.14% of rows had no card history (177 rows, 5 of them fraud), and the offline test set had none, so the offline numbers never measured this case.
+- Two bugs found and fixed:
+  - Reasons described a missing value as a comparison. 5,704 alerts said "Amount is unusual for this card" on cards with no history. They now say "No payment history on this card".
+  - Runs with the same seed shared transaction ids: 23,565 demo ids matched ids in the stored history, and the insert-if-new MERGE would keep the old row and drop the new one. Ids are now unique to the whole simulator configuration. The generator prints that configuration at start, so any run can be replayed to recover its labels.
+
 ## Consequences
 
 - The dashboard needs the PostgreSQL store. With the in-memory store (unit tests) the investigation endpoints return 501.

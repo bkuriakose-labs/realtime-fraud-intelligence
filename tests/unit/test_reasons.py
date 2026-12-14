@@ -1,3 +1,5 @@
+import math
+
 import pytest
 
 from api.reasons import describe, top_reasons
@@ -42,6 +44,29 @@ def test_limit():
         "is_wallet": 0.2,
     }
     assert len(top_reasons(contributions, limit=2)) == 2
+
+
+@pytest.mark.parametrize("missing", [math.nan, None])
+def test_missing_usual_amount_is_described_as_no_history(missing):
+    """A card with no history has no usual amount: the reason must not claim one."""
+    reasons = top_reasons(
+        {"amount_vs_usual": 2.9, "profile_payments": 0.4},
+        {"amount_vs_usual": missing, "profile_payments": 0},
+    )
+    assert [(r.code, r.description, r.feature) for r in reasons] == [
+        ("THIN_HISTORY", "No payment history on this card", "amount_vs_usual"),
+    ]
+
+
+def test_unusual_amount_with_history_keeps_its_reason():
+    reasons = top_reasons(
+        {"amount_vs_usual": 2.1, "profile_payments": 0.2},
+        {"amount_vs_usual": 2.3, "profile_payments": 2},
+    )
+    assert [(r.code, r.description) for r in reasons] == [
+        ("AMOUNT_UNUSUAL", "Amount is unusual for this card"),
+        ("THIN_HISTORY", "Little payment history on this card"),
+    ]
 
 
 def test_category_reason_names_the_category():

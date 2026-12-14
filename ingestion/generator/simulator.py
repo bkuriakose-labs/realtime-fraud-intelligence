@@ -13,6 +13,7 @@ Deterministic for a given seed. It models what makes stream processing hard, on 
 from __future__ import annotations
 
 import bisect
+import hashlib
 import heapq
 import itertools
 import math
@@ -122,6 +123,13 @@ class PaymentSimulator:
     def __init__(self, config: SimConfig | None = None) -> None:
         self.config = config or SimConfig()
         self.rng = random.Random(self.config.seed)
+        # Transaction ids are unique to the whole configuration, not just the seed. Two runs
+        # with the same seed but a different start or population are different payments and
+        # must not share ids: the lakehouse would keep the first and silently drop the other.
+        # Rerunning the exact same configuration still gives the same ids, so a reload stays
+        # idempotent. XOR keeps the random stream, and so every other value, unchanged.
+        digest = hashlib.sha256(repr(self.config).encode()).digest()
+        self._id_salt = int.from_bytes(digest[:16], "big")
         self._seq = itertools.count()
         self._pending: list[_Pending] = []
 
@@ -175,7 +183,7 @@ class PaymentSimulator:
         return f"{prefix}_{self.rng.getrandbits(48):012x}"
 
     def _uuid(self) -> str:
-        return str(uuid.UUID(int=self.rng.getrandbits(128), version=4))
+        return str(uuid.UUID(int=self.rng.getrandbits(128) ^ self._id_salt, version=4))
 
     def _derive_customer(self, index: int) -> Customer:
         """The same seed and index always give the same customer."""

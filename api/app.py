@@ -86,7 +86,7 @@ def decide(payment: PaymentIn, features: dict[str, float], scorer, started: floa
         "threshold": scorer.threshold,
         "decision": decision,
         "model_version": str(scorer.version),
-        "reasons": [r.as_dict() for r in top_reasons(contributions)],
+        "reasons": [r.as_dict() for r in top_reasons(contributions, features)],
         "features": {k: _clean(v) for k, v in features.items()},
         "payment": payment.model_dump(mode="json"),
         "latency_ms": round((time.perf_counter() - started) * 1000, 3),
